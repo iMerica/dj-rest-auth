@@ -1,5 +1,6 @@
 coveralls==1.11.1
-django-allauth[socialaccount]~=65.14.1
+django-allauth[socialaccount]~=65.19.7
+oauthlib>=4.0.1
 djangorestframework-simplejwt~=5.5.1
 flake8==7.1.1
 pyotp~=2.9.0

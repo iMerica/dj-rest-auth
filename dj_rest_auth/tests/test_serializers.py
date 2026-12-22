@@ -6,9 +6,10 @@ from django.urls import reverse
 from django.core.exceptions import ValidationError
 from django.test import TestCase, modify_settings, override_settings
 from django.contrib.sites.models import Site
+from requests.exceptions import HTTPError
 from rest_framework.exceptions import ErrorDetail
 from rest_framework.test import APIRequestFactory, force_authenticate
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from dj_rest_auth.serializers import PasswordChangeSerializer, UserDetailsSerializer
 from dj_rest_auth.registration.serializers import SocialLoginSerializer
@@ -149,5 +150,6 @@ class TestSocialLoginSerializer(TestCase):
         dummy_view = SocialLoginView()
         dummy_view.adapter_class = FacebookOAuth2Adapter
         serializer = SocialLoginSerializer(data=self.request_data, context={'request': self.request, 'view': dummy_view})
-        serializer.is_valid()
+        with patch.object(FacebookOAuth2Adapter, 'complete_login', side_effect=HTTPError):
+            serializer.is_valid()
         self.assertDictEqual(serializer.errors, self.INCORRECT_VALUE)
