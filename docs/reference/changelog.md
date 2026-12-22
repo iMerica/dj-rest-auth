@@ -6,10 +6,23 @@ For the full release history, see [GitHub Releases](https://github.com/iMerica/d
 
 ## Version 7.x
 
+### 7.3.0
+
+- Added optional [passkey support](../guides/passkeys.md) for passwordless login with WebAuthn. Users can register, list, rename and delete passkeys. Existing installations need no changes unless they enable passkeys.
+- Excluded Python bytecode from source distributions and wheels.
+- Updated the test dependencies to use OAuthLib 4.0.1 or later. Runtime dependency requirements are unchanged for existing installations.
+
+### 7.2.0
+
+- Added optional [multi-factor authentication](https://github.com/iMerica/dj-rest-auth/releases/tag/7.2.0).
+
+### 7.1.1
+
+- Improved [test compatibility and documentation](https://github.com/iMerica/dj-rest-auth/releases/tag/7.1.1).
+
 ### 7.1.0
 
-- Latest stable release
-- See [GitHub Release](https://github.com/iMerica/dj-rest-auth/releases/tag/v7.1.0) for details
+- Added [Django 6 support and translation updates](https://github.com/iMerica/dj-rest-auth/releases/tag/7.1.0).
 
 ### 7.0.0
 
