@@ -1,3 +1,4 @@
+from allauth.account.views import EmailVerificationSentView
 from django.urls import path, re_path
 from django.views.generic import TemplateView
 
@@ -25,7 +26,7 @@ urlpatterns = [
         name='account_confirm_email',
     ),
     re_path(
-        r'account-email-verification-sent/?$', TemplateView.as_view(),
+        r'account-email-verification-sent/?$', EmailVerificationSentView.as_view(),
         name='account_email_verification_sent',
     ),
 ]
