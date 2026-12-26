@@ -155,10 +155,11 @@ class LogoutView(APIView):
                 {'detail': _('You should be logged in to logout. Check whether the token is passed.')},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        try:
-            request.user.auth_token.delete()
-        except (AttributeError, ObjectDoesNotExist):
-            pass
+        if api_settings.TOKEN_MODEL:
+            try:
+                request.user.auth_token.delete()
+            except (AttributeError, ObjectDoesNotExist):
+                pass
 
         if api_settings.SESSION_LOGIN:
             django_logout(request)
