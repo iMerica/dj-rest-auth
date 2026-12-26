@@ -528,6 +528,17 @@ class APIBasicTests(TestsMixin, TestCase):
         self._login()
         self._logout()
 
+    def test_registration_email_max_length(self):
+        email = 'a@' + 'example.' * 31 + 'test'
+        self.assertEqual(len(email), allauth_account_settings.EMAIL_MAX_LENGTH)
+
+        data = {**self.REGISTRATION_DATA, 'email': 'x' + email}
+        response = self.post(self.register_url, data=data, status_code=400)
+        self.assertEqual(response.data['email'][0].code, 'max_length')
+
+        data['email'] = email
+        self.post(self.register_url, data=data, status_code=201)
+
     @override_settings(AUTH_PASSWORD_VALIDATORS=[
         {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'}
     ])
