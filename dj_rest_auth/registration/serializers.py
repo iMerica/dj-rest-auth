@@ -236,7 +236,10 @@ class RegisterSerializer(serializers.Serializer):
         min_length=allauth_account_settings.USERNAME_MIN_LENGTH,
         required=_signup_field_required('username'),
     )
-    email = serializers.EmailField(required=_signup_field_required('email'))
+    email = serializers.EmailField(
+        max_length=allauth_account_settings.EMAIL_MAX_LENGTH,
+        required=_signup_field_required('email'),
+    )
     password1 = serializers.CharField(write_only=True)
     password2 = serializers.CharField(write_only=True)
 
