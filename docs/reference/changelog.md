@@ -6,6 +6,10 @@ For the full release history, see [GitHub Releases](https://github.com/iMerica/d
 
 ## Version 7.x
 
+### 7.3.1
+
+- Security fix for MFA enforcement at login. If you use `dj_rest_auth.mfa`, upgrade to this version. Installations without MFA are unaffected.
+
 ### 7.3.0
 
 - Added optional [passkey support](../guides/passkeys.md) for passwordless login with WebAuthn. Users can register, list, rename and delete passkeys. Existing installations need no changes unless they enable passkeys.

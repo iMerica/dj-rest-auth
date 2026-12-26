@@ -40,11 +40,11 @@ python manage.py migrate
 ### 4) Use MFA login view and include MFA URLs
 
 ```python title="urls.py"
-from django.urls import include, path
+from django.urls import include, path, re_path
 from dj_rest_auth.mfa.views import MFALoginView
 
 urlpatterns = [
-    path('dj-rest-auth/login/', MFALoginView.as_view(), name='rest_login'),
+    re_path(r'^dj-rest-auth/login/?$', MFALoginView.as_view(), name='rest_login'),
     path('dj-rest-auth/', include('dj_rest_auth.urls')),
     path('dj-rest-auth/', include('dj_rest_auth.mfa.urls')),
 ]

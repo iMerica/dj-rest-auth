@@ -1,8 +1,13 @@
+import importlib
+import sys
 from unittest.mock import patch
 
 import pyotp
+from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.test import TestCase, modify_settings, override_settings
+from django.test import (SimpleTestCase, TestCase, modify_settings,
+                         override_settings)
+from django.urls import clear_url_caches
 
 from dj_rest_auth.mfa.recovery_codes import RecoveryCodes
 from dj_rest_auth.mfa.totp import (TOTP, generate_totp_secret,
@@ -11,6 +16,8 @@ from dj_rest_auth.mfa.utils import (create_ephemeral_token,
                                     create_totp_activation_token,
                                     is_mfa_enabled, verify_ephemeral_token,
                                     verify_totp_activation_token)
+from dj_rest_auth.mfa.views import MFALoginView
+from dj_rest_auth.views import LoginView
 
 from .mixins import APIClient, TestsMixin
 from .utils import override_api_settings
@@ -698,3 +705,141 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         response = self.post(self.login_url, data=payload, status_code=200)
         self.assertIn('key', response.json)
         self.assertNotIn('ephemeral_token', response.json)
+
+
+def import_fresh_urls(test_case, *module_names):
+    """
+    Import new copies of URL modules under the currently active settings.
+
+    dj_rest_auth.urls picks the login view when it is imported. The original
+    module objects are put back on cleanup, so other tests are unaffected.
+    """
+    def restore(name, module, parent, attr, parent_value):
+        if module is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = module
+        if parent_value is None:
+            parent.__dict__.pop(attr, None)
+        else:
+            setattr(parent, attr, parent_value)
+
+    test_case.addCleanup(clear_url_caches)
+    for name in module_names:
+        parent_name, attr = name.rsplit('.', 1)
+        parent = importlib.import_module(parent_name)
+        test_case.addCleanup(
+            restore, name, sys.modules.pop(name, None), parent, attr, getattr(parent, attr, None),
+        )
+    clear_url_caches()
+    return [importlib.import_module(name) for name in module_names]
+
+
+def get_login_view_class(urls_module):
+    pattern = next(p for p in urls_module.urlpatterns if p.name == 'rest_login')
+    return pattern.callback.view_class
+
+
+@override_settings(ROOT_URLCONF='dj_rest_auth.tests.mfa_include_urls')
+@modify_settings(INSTALLED_APPS={'append': 'dj_rest_auth.mfa'})
+class MFALoginIncludedUrlsTests(TestsMixin, TestCase):
+    """MFA login through include('dj_rest_auth.urls'), as set up in the docs."""
+
+    USERNAME = 'testuser'
+    PASS = 'testpass123'
+    LOGIN_URLS = ('/dj-rest-auth/login/', '/dj-rest-auth/login')
+    JWT_SETTINGS = {
+        'USE_JWT': True,
+        'JWT_AUTH_HTTPONLY': False,
+        'JWT_AUTH_COOKIE': 'jwt-auth',
+        'JWT_AUTH_REFRESH_COOKIE': 'jwt-refresh',
+    }
+    SESSION_SETTINGS = {'TOKEN_MODEL': None, 'SESSION_LOGIN': True}
+
+    def setUp(self):
+        import_fresh_urls(self, 'dj_rest_auth.urls', 'dj_rest_auth.tests.mfa_include_urls')
+        self.user = User.objects.create_user(username=self.USERNAME, password=self.PASS)
+
+    def _login_at(self, url, status_code=200):
+        self.client = APIClient()
+        return self.post(
+            url,
+            data={'username': self.USERNAME, 'password': self.PASS},
+            status_code=status_code,
+        )
+
+    def _assert_mfa_challenge(self):
+        TOTP.activate(self.user, generate_totp_secret())
+        for url in self.LOGIN_URLS:
+            with self.subTest(url=url):
+                response = self._login_at(url)
+                self.assertEqual(set(response.json), {'mfa_required', 'ephemeral_token'})
+                self.assertIs(response.json['mfa_required'], True)
+                self.assertTrue(response.json['ephemeral_token'])
+                self.assertEqual(dict(response.cookies), {})
+
+    def test_mfa_user_is_challenged_token(self):
+        self._assert_mfa_challenge()
+
+    @override_api_settings(**JWT_SETTINGS)
+    def test_mfa_user_is_challenged_jwt(self):
+        self._assert_mfa_challenge()
+
+    @override_api_settings(**SESSION_SETTINGS)
+    def test_mfa_user_is_challenged_session(self):
+        self._assert_mfa_challenge()
+
+    def test_user_without_mfa_logs_in_token(self):
+        for url in self.LOGIN_URLS:
+            with self.subTest(url=url):
+                response = self._login_at(url)
+                self.assertTrue(response.json['key'])
+                self.assertNotIn('mfa_required', response.json)
+                self.assertIn(settings.SESSION_COOKIE_NAME, response.cookies)
+
+    @override_api_settings(**JWT_SETTINGS)
+    def test_user_without_mfa_logs_in_jwt(self):
+        for url in self.LOGIN_URLS:
+            with self.subTest(url=url):
+                response = self._login_at(url)
+                self.assertTrue(response.json['access'])
+                self.assertTrue(response.json['refresh'])
+                self.assertNotIn('mfa_required', response.json)
+                self.assertIn('jwt-auth', response.cookies)
+                self.assertIn('jwt-refresh', response.cookies)
+
+    @override_api_settings(**SESSION_SETTINGS)
+    def test_user_without_mfa_logs_in_session(self):
+        for url in self.LOGIN_URLS:
+            with self.subTest(url=url):
+                response = self._login_at(url, status_code=204)
+                self.assertIn(settings.SESSION_COOKIE_NAME, response.cookies)
+
+
+class LoginViewSelectionTests(SimpleTestCase):
+    """dj_rest_auth.urls picks the login view based on INSTALLED_APPS."""
+
+    @modify_settings(INSTALLED_APPS={'append': 'dj_rest_auth.mfa'})
+    def test_mfa_login_view_used_when_mfa_installed(self):
+        urls, = import_fresh_urls(self, 'dj_rest_auth.urls')
+        self.assertIs(get_login_view_class(urls), MFALoginView)
+
+    def test_login_view_used_when_mfa_not_installed(self):
+        # A None entry makes the import fail, as it would without pyotp.
+        with patch.dict(sys.modules, {'pyotp': None, 'dj_rest_auth.mfa.views': None}):
+            urls, = import_fresh_urls(self, 'dj_rest_auth.urls')
+        self.assertIs(get_login_view_class(urls), LoginView)
+
+    def test_fresh_import_does_not_leak(self):
+        original = importlib.import_module('dj_rest_auth.urls')
+
+        class Inner(SimpleTestCase):
+            @modify_settings(INSTALLED_APPS={'append': 'dj_rest_auth.mfa'})
+            def runTest(self):
+                urls, = import_fresh_urls(self, 'dj_rest_auth.urls')
+                self.assertIsNot(urls, original)
+
+        result = Inner().run()
+        self.assertTrue(result.wasSuccessful())
+        self.assertIs(sys.modules['dj_rest_auth.urls'], original)
+        self.assertIs(sys.modules['dj_rest_auth'].urls, original)

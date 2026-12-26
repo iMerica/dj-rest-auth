@@ -46,7 +46,7 @@ urlpatterns = [
         TemplateView.as_view(template_name="password_reset_confirm.html"),
         name='password_reset_confirm'),
 
-    re_path(r'^dj-rest-auth/login/$', MFALoginView.as_view(), name='rest_login'),
+    re_path(r'^dj-rest-auth/login/?$', MFALoginView.as_view(), name='rest_login'),
     re_path(r'^dj-rest-auth/', include('dj_rest_auth.urls')),
     re_path(r'^dj-rest-auth/registration/', include('dj_rest_auth.registration.urls')),
     re_path(r'^dj-rest-auth/', include('dj_rest_auth.mfa.urls')),
