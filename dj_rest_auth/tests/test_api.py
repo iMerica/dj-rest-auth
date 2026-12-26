@@ -8,6 +8,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase, modify_settings, override_settings
 from django.utils.encoding import force_str
 from rest_framework import status
+from rest_framework.authtoken.models import Token
 from rest_framework.test import APIRequestFactory
 from dj_rest_auth.app_settings import api_settings
 from dj_rest_auth.registration.views import RegisterView
@@ -708,6 +709,28 @@ class APIBasicTests(TestsMixin, TestCase):
 
         self.post(self.login_url, data=payload, status_code=status.HTTP_200_OK)
         self.get(self.logout_url, status_code=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_logout_deletes_token(self):
+        payload = {'username': self.USERNAME, 'password': self.PASS}
+        user = get_user_model().objects.create_user(self.USERNAME, '', self.PASS)
+
+        self.post(self.login_url, data=payload, status_code=status.HTTP_200_OK)
+        self.assertTrue(Token.objects.filter(user=user).exists())
+        self.post(self.logout_url, status_code=status.HTTP_200_OK)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+
+    @override_api_settings(TOKEN_MODEL=None)
+    def test_logout_keeps_token_with_no_token_model(self):
+        payload = {'username': self.USERNAME, 'password': self.PASS}
+        user = get_user_model().objects.create_user(self.USERNAME, '', self.PASS)
+        # Not managed by dj-rest-auth, e.g. created by the project for scripts
+        token = Token.objects.create(user=user)
+
+        for use_jwt in (False, True):
+            with self.subTest(use_jwt=use_jwt), override_api_settings(USE_JWT=use_jwt):
+                self.post(self.login_url, data=payload)
+                self.post(self.logout_url)
+                self.assertTrue(Token.objects.filter(pk=token.pk).exists())
 
     @override_api_settings(USE_JWT=True)
     @override_api_settings(JWT_AUTH_COOKIE='jwt-auth')
