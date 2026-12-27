@@ -31,7 +31,19 @@ INSTALLED_APPS = [
 !!! note "Dependencies"
     dj-rest-auth requires Django REST Framework. Make sure both `rest_framework` and `rest_framework.authtoken` are in your `INSTALLED_APPS`.
 
-### 3. Add URL patterns
+### 3. Configure authentication classes
+
+```python title="settings.py"
+REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [
+        'rest_framework.authentication.TokenAuthentication',
+    ],
+}
+```
+
+Without this, Django REST Framework ignores the token returned by the login endpoint. If you plan to use JWT, use the class from [JWT Authentication](#jwt-authentication-optional) instead.
+
+### 4. Add URL patterns
 
 ```python title="urls.py"
 from django.urls import path, include
@@ -42,7 +54,7 @@ urlpatterns = [
 ]
 ```
 
-### 4. Run migrations
+### 5. Run migrations
 
 ```bash
 python manage.py migrate
