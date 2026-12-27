@@ -1,5 +1,8 @@
+import datetime
 import importlib
+import logging
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pyotp
@@ -7,8 +10,12 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import (SimpleTestCase, TestCase, modify_settings,
                          override_settings)
-from django.urls import clear_url_caches
+from django.urls import clear_url_caches, resolve
+from rest_framework import serializers
+from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework_simplejwt.tokens import AccessToken
 
+from dj_rest_auth.mfa.models import Authenticator
 from dj_rest_auth.mfa.recovery_codes import RecoveryCodes
 from dj_rest_auth.mfa.totp import (TOTP, generate_totp_secret,
                                    validate_totp_code)
@@ -28,6 +35,44 @@ except ImportError:
     from django.core.urlresolvers import reverse
 
 User = get_user_model()
+
+
+class TOTPClock:
+    """Replaces the clock pyotp reads, so each test controls which codes are current."""
+
+    def __init__(self, test_case, timestamp=1800000000):
+        self.timestamp = timestamp
+        clock = self
+
+        class ClockDatetime(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(clock.timestamp, tz)
+
+        patcher = patch('pyotp.totp.datetime', SimpleNamespace(datetime=ClockDatetime))
+        patcher.start()
+        test_case.addCleanup(patcher.stop)
+
+    def next_code(self, secret):
+        """Move to the next TOTP period and return its code."""
+        totp = pyotp.TOTP(secret)
+        previous = totp.now()
+        self.timestamp += totp.interval
+        while totp.now() == previous:
+            self.timestamp += totp.interval
+        return totp.now()
+
+    def invalid_code(self, secret):
+        """Return a well-formed code that is outside the accepted window."""
+        return next(
+            code for code in (f'{n:06d}' for n in range(10))
+            if not validate_totp_code(secret, code)
+        )
+
+
+class CodesOnlySerializer(serializers.Serializer):
+    """A project's MFA_RECOVERY_CODES_SERIALIZER override with no `code` field."""
+    codes = serializers.ListField(child=serializers.CharField(), read_only=True)
 
 
 @override_settings(ROOT_URLCONF='dj_rest_auth.tests.mfa_urls')
@@ -119,7 +164,6 @@ class MFAUnitTests(TestCase):
     def test_totp_activate_signs_secret(self):
         secret = generate_totp_secret()
         TOTP.activate(self.user, secret)
-        from dj_rest_auth.mfa.models import Authenticator
         auth = Authenticator.objects.get(
             user=self.user, type=Authenticator.Type.TOTP,
         )
@@ -153,6 +197,7 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         self.init_mfa()
 
     def init_mfa(self):
+        self.clock = TOTPClock(self)
         from django.conf import settings
         settings.DEBUG = True
         self.client = APIClient()
@@ -540,7 +585,11 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         TOTP.activate(self.user, secret)
         RecoveryCodes.activate(self.user)
 
-        response = self.post(self.recovery_codes_url, status_code=200)
+        response = self.post(
+            self.recovery_codes_url,
+            data={'code': self.clock.next_code(secret)},
+            status_code=200,
+        )
         self.assertEqual(len(response.json['codes']), 10)
 
     def test_recovery_codes_regenerate(self):
@@ -551,7 +600,11 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         self._mfa_login_get_token(secret)
 
         with patch('dj_rest_auth.mfa.audit.logger.log') as log_mock:
-            response = self.post(self.recovery_codes_regenerate_url, status_code=200)
+            response = self.post(
+                self.recovery_codes_regenerate_url,
+                data={'code': self.clock.next_code(secret)},
+                status_code=200,
+            )
         self.assertEqual(len(response.json['codes']), 10)
         self.assertNotEqual(response.json['codes'], old_codes)
         log_mock.assert_called_once()
@@ -596,7 +649,11 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         self.assertIsNotNone(response.json['created_at'])
 
         # 6. View recovery codes
-        response = self.post(self.recovery_codes_url, status_code=200)
+        response = self.post(
+            self.recovery_codes_url,
+            data={'code': self.clock.next_code(secret)},
+            status_code=200,
+        )
         self.assertEqual(len(response.json['codes']), 10)
 
         # 7. Clear token, login again - should get ephemeral token
@@ -636,13 +693,21 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         self.token = response.json['key']
 
         # 11. Verify the used recovery codes are consumed
-        response = self.post(self.recovery_codes_url, status_code=200)
+        response = self.post(
+            self.recovery_codes_url,
+            data={'code': self.clock.next_code(secret)},
+            status_code=200,
+        )
         self.assertEqual(len(response.json['codes']), 8)
         self.assertNotIn(recovery_codes[0], response.json['codes'])
         self.assertNotIn(recovery_codes[9], response.json['codes'])
 
         # 12. Regenerate recovery codes
-        response = self.post(self.recovery_codes_regenerate_url, status_code=200)
+        response = self.post(
+            self.recovery_codes_regenerate_url,
+            data={'code': self.clock.next_code(secret)},
+            status_code=200,
+        )
         new_codes = response.json['codes']
         self.assertEqual(len(new_codes), 10)
         self.assertNotEqual(new_codes, recovery_codes)
@@ -687,8 +752,8 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         )
         self.token = response.json['key']
 
-        # 17. Deactivate TOTP (requires valid code — fresh since we used recovery above)
-        code = totp.now()
+        # 17. Deactivate TOTP (requires a fresh code, the last one was used to regenerate)
+        code = self.clock.next_code(secret)
         self.post(
             self.totp_deactivate_url,
             data={'code': code},
@@ -705,6 +770,245 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         response = self.post(self.login_url, data=payload, status_code=200)
         self.assertIn('key', response.json)
         self.assertNotIn('ephemeral_token', response.json)
+
+
+class RecoveryCodesConfirmationTestsMixin(TestsMixin):
+    """
+    Both recovery code endpoints need a current TOTP code, not just a login.
+
+    The session and token are created before MFA is enabled, as they would be
+    for an attacker holding an older stolen session.
+    """
+
+    USERNAME = 'testuser'
+    PASS = 'testpass123'
+    URL_NAME = None
+    SUCCESS_EVENT = None
+    FAILURE_EVENT = None
+
+    def setUp(self):
+        self.clock = TOTPClock(self)
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            username=self.USERNAME, password=self.PASS, email='test@example.com',
+        )
+        self.url = reverse(self.URL_NAME)
+        response = self.post(
+            reverse('rest_login'),
+            data={'username': self.USERNAME, 'password': self.PASS},
+            status_code=200,
+        )
+        self.assertIn('key', response.json)
+        self.assertIn(settings.SESSION_COOKIE_NAME, self.client.cookies)
+        self.secret = generate_totp_secret()
+        TOTP.activate(self.user, self.secret)
+        self.codes = RecoveryCodes.activate(self.user)
+
+    def _stored_data(self):
+        return Authenticator.objects.get(
+            user=self.user, type=Authenticator.Type.RECOVERY_CODES,
+        ).data
+
+    def _submit(self, data, **kwargs):
+        """POST to the endpoint and return the response with its audit log calls."""
+        with patch('dj_rest_auth.mfa.audit.logger.log') as log_mock:
+            response = self.post(self.url, data=data, **kwargs)
+        return response, log_mock.call_args_list
+
+    def _assert_no_codes(self, value, codes):
+        for code in codes:
+            self.assertNotIn(code, str(value))
+
+    def _assert_rejected(self, data, error, **kwargs):
+        before = self._stored_data()
+        response, log_calls = self._submit(data, **kwargs)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json, {'code': [error]})
+        self._assert_no_codes(response.content.decode(), self.codes)
+        self.assertEqual(self._stored_data(), before)
+
+        self.assertEqual(len(log_calls), 1)
+        level, _, event = log_calls[0].args
+        self.assertEqual(level, logging.WARNING)
+        self.assertEqual(event, self.FAILURE_EVENT)
+        payload = log_calls[0].kwargs['extra']['mfa_event']
+        self.assertEqual(payload['user_id'], self.user.pk)
+        self.assertEqual(payload['reason'], 'invalid_totp_code')
+        self.assertNotIn('code', payload)
+        self._assert_no_codes(log_calls, self.codes)
+        if data.get('code'):
+            self._assert_no_codes(log_calls, [data['code']])
+
+    def test_missing_code(self):
+        self._assert_rejected({}, 'This field is required.')
+
+    def test_blank_code(self):
+        for code in ('', '   '):
+            with self.subTest(code=code):
+                self._assert_rejected({'code': code}, 'This field may not be blank.')
+
+    def test_null_code(self):
+        self._assert_rejected({'code': None}, 'This field may not be null.')
+
+    def test_invalid_code(self):
+        for code in ('invalid-code', self.clock.invalid_code(self.secret)):
+            with self.subTest(code=code):
+                self._assert_rejected({'code': code}, 'Invalid code.')
+
+    def test_recovery_code_is_rejected_and_not_consumed(self):
+        self._assert_rejected({'code': self.codes[0]}, 'Invalid code.')
+        self.assertTrue(RecoveryCodes.validate_code(self.user, self.codes[0]))
+
+    def test_replayed_code(self):
+        code = self.clock.next_code(self.secret)
+        self.assertTrue(TOTP.validate_code(self.user, code))
+        self._assert_rejected({'code': code}, 'Invalid code.')
+
+    def test_code_cannot_be_reused_after_success(self):
+        code = self.clock.next_code(self.secret)
+        response, _ = self._submit({'code': code}, status_code=200)
+        self.codes = response.json['codes']
+        self._assert_rejected({'code': code}, 'Invalid code.')
+
+    def test_session_from_before_mfa_without_code(self):
+        # setUp keeps only the session cookie, so no token header is sent.
+        self.assertFalse(hasattr(self, 'token'))
+        self._assert_rejected({}, 'This field is required.')
+
+    def test_token_from_before_mfa_without_code(self):
+        self.client = APIClient()
+        self._assert_rejected(
+            {}, 'This field is required.',
+            HTTP_AUTHORIZATION=f'Bearer {AccessToken.for_user(self.user)}',
+        )
+
+    def test_mfa_not_enabled(self):
+        # Recovery codes are left in place to show they are not returned.
+        TOTP.deactivate(self.user)
+        before = self._stored_data()
+        for data in ({}, {'code': 'invalid-code'}):
+            with self.subTest(data=data):
+                response, log_calls = self._submit(data)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json, {'detail': 'MFA is not enabled.'})
+                self.assertEqual(self._stored_data(), before)
+                self.assertEqual(len(log_calls), 1)
+                self.assertEqual(log_calls[0].args[0], logging.WARNING)
+                self.assertEqual(log_calls[0].args[2], self.FAILURE_EVENT)
+                self.assertEqual(
+                    log_calls[0].kwargs['extra']['mfa_event']['reason'], 'not_enabled',
+                )
+
+    def test_unauthenticated(self):
+        self.client = APIClient()
+        before = self._stored_data()
+        totp_before = Authenticator.objects.get(
+            user=self.user, type=Authenticator.Type.TOTP,
+        ).data
+        for data in ({}, {'code': self.clock.next_code(self.secret)}):
+            with self.subTest(data=data):
+                response, _ = self._submit(data)
+                self.assertIn(response.status_code, (401, 403))
+                self._assert_no_codes(response.content.decode(), self.codes)
+                self.assertEqual(self._stored_data(), before)
+        # The code was never checked, so it is still usable.
+        self.assertEqual(
+            Authenticator.objects.get(user=self.user, type=Authenticator.Type.TOTP).data,
+            totp_before,
+        )
+
+    def test_get_not_allowed(self):
+        self.get(self.url, status_code=405)
+
+    def _assert_success(self, response):
+        """Check the codes in a successful response against what is now stored."""
+        self.assertEqual(response.json, {'codes': RecoveryCodes.get_unused_codes(self.user)})
+        self.assertEqual(len(response.json['codes']), 10)
+
+    def test_valid_code(self):
+        code = self.clock.next_code(self.secret)
+        response, log_calls = self._submit({'code': code}, status_code=200)
+        self._assert_success(response)
+
+        self.assertEqual(len(log_calls), 1)
+        level, _, event = log_calls[0].args
+        self.assertEqual(level, logging.INFO)
+        self.assertEqual(event, self.SUCCESS_EVENT)
+        self.assertEqual(
+            log_calls[0].kwargs['extra']['mfa_event']['recovery_codes_count'], 10,
+        )
+        self._assert_no_codes(log_calls, self.codes + response.json['codes'] + [code])
+
+    def test_output_serializer_override_keeps_check(self):
+        with override_api_settings(MFA_RECOVERY_CODES_SERIALIZER=f'{__name__}.CodesOnlySerializer'):
+            self._assert_rejected({}, 'This field is required.')
+            self._assert_rejected({'code': 'invalid-code'}, 'Invalid code.')
+            response, _ = self._submit(
+                {'code': self.clock.next_code(self.secret)}, status_code=200,
+            )
+        self._assert_success(response)
+
+    def test_view_subclass_returning_output_serializer_keeps_check(self):
+        """A subclass that still selects its output serializer must not skip the check."""
+        class CustomView(resolve(self.url).func.view_class):
+            def get_serializer_class(self):
+                return CodesOnlySerializer
+
+        request = APIRequestFactory().post(self.url, {}, format='json')
+        force_authenticate(request, user=self.user)
+        before = self._stored_data()
+        response = CustomView.as_view()(request)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('code', response.data)
+        self.assertEqual(self._stored_data(), before)
+
+    def test_request_serializer_describes_input(self):
+        response = self.client.options(self.url)
+        self.assertEqual(set(response.json()['actions']['POST']), {'code'})
+
+    def test_browsable_api(self):
+        response = self.client.get(self.url, HTTP_ACCEPT='text/html')
+        self.assertContains(response, 'name="code"', status_code=405)
+        before = self._stored_data()
+        response = self.client.post(self.url, {}, HTTP_ACCEPT='text/html')
+        self.assertContains(response, 'This field is required.', status_code=400)
+        self._assert_no_codes(response.content.decode(), self.codes)
+        self.assertEqual(self._stored_data(), before)
+        response = self.client.post(
+            self.url, {'code': self.clock.next_code(self.secret)}, HTTP_ACCEPT='text/html',
+        )
+        self.assertContains(response, RecoveryCodes.get_unused_codes(self.user)[0])
+
+    def test_code_is_marked_sensitive(self):
+        """Error reports must not include the submitted code."""
+        request = APIRequestFactory().post(self.url, {'code': '123456'})
+        resolve(self.url).func(request)
+        self.assertEqual(request.sensitive_post_parameters, ('code',))
+
+
+@override_settings(ROOT_URLCONF='dj_rest_auth.tests.mfa_urls')
+@modify_settings(INSTALLED_APPS={'append': 'dj_rest_auth.mfa'})
+class RecoveryCodesViewConfirmationTests(RecoveryCodesConfirmationTestsMixin, TestCase):
+    URL_NAME = 'mfa_recovery_codes'
+    SUCCESS_EVENT = 'recovery_codes_viewed'
+    FAILURE_EVENT = 'recovery_codes_view_failed'
+
+    def _assert_success(self, response):
+        super()._assert_success(response)
+        self.assertEqual(response.json['codes'], self.codes)
+
+
+@override_settings(ROOT_URLCONF='dj_rest_auth.tests.mfa_urls')
+@modify_settings(INSTALLED_APPS={'append': 'dj_rest_auth.mfa'})
+class RecoveryCodesRegenerateConfirmationTests(RecoveryCodesConfirmationTestsMixin, TestCase):
+    URL_NAME = 'mfa_recovery_codes_regenerate'
+    SUCCESS_EVENT = 'recovery_codes_regenerated'
+    FAILURE_EVENT = 'recovery_codes_regeneration_failed'
+
+    def _assert_success(self, response):
+        super()._assert_success(response)
+        self.assertFalse(set(response.json['codes']) & set(self.codes))
 
 
 def import_fresh_urls(test_case, *module_names):

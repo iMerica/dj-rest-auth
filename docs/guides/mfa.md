@@ -127,15 +127,51 @@ Response fields:
 
 ### Recovery codes
 
-- `GET /dj-rest-auth/mfa/recovery-codes/` (list unused codes)
-- `POST /dj-rest-auth/mfa/recovery-codes/regenerate/` (rotate all codes)
+- `POST /dj-rest-auth/mfa/recovery-codes/` (list unused codes)
+- `POST /dj-rest-auth/mfa/recovery-codes/regenerate/` (replace all codes)
+
+Both endpoints require authentication and a current TOTP code.
+
+Request fields:
+
+- `code` (TOTP code from the authenticator app; recovery codes are not accepted)
+
+Response fields:
+
+- `codes`
+
+Errors (400):
+
+- `code`: the code is missing, blank, invalid or already used
+- `detail`: `MFA is not enabled.`
+
+A TOTP code cannot be used twice in a row. To view the codes and then regenerate them, the user must wait for the authenticator app to show a new code. The same applies right after logging in with a TOTP code.
 
 ## Security behavior
 
 - `ephemeral_token` expires after `MFA_EPHEMERAL_TOKEN_TIMEOUT` (default 300s)
 - activation requires a signed, user-bound `activation_token`
 - recovery code usage is atomic and one-time
+- viewing or regenerating recovery codes requires a current TOTP code, so a stolen session or token is not enough
 - sensitive MFA events are logged via `dj_rest_auth.mfa` logger
+
+### Rate limiting
+
+Configure a throttle rate so that an attacker with a stolen session cannot guess TOTP codes. No rate applies by default. The recovery code and TOTP endpoints use the `dj_rest_auth` scope, and `mfa/verify/` uses `dj_rest_auth_mfa_verify`:
+
+```python title="settings.py"
+REST_FRAMEWORK = {
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.ScopedRateThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'dj_rest_auth': '100/hour',
+        'dj_rest_auth_mfa_verify': '10/minute',
+    },
+}
+```
+
+`ScopedRateThrottle` needs a rate for both scopes. Without one, requests to the views in that scope raise `ImproperlyConfigured`.
 
 ## Settings
 

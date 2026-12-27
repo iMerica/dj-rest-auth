@@ -22,6 +22,26 @@ This guide helps you upgrade between major versions of dj-rest-auth.
 - Dropped support for Python 3.8 and 3.9
 - Dropped support for Django 4.0 and 4.1
 
+### Recovery codes require a TOTP code
+
+This change affects releases after 7.3.1, and only projects that use `dj_rest_auth.mfa`.
+
+`POST /mfa/recovery-codes/` and `POST /mfa/recovery-codes/regenerate/` now require a current TOTP code:
+
+```json
+{
+    "code": "123456"
+}
+```
+
+- Clients that send an empty body now get a 400 response. Prompt the user for a current code from their authenticator app before calling either endpoint.
+- Recovery codes are not accepted as `code`.
+- Each request needs a fresh code. A code that was just used to log in or to view the codes is rejected.
+- `POST /mfa/recovery-codes/` now returns 400 with `MFA is not enabled.` when the user has not enabled MFA. It used to return an empty list.
+- The successful response has not changed. An existing `MFA_RECOVERY_CODES_SERIALIZER` override keeps working and does not affect the check.
+- If you subclass either view, `get_serializer_class()` now describes the request. Use `MFA_RECOVERY_CODES_SERIALIZER` to customize the response.
+- Configure a [throttle rate](../guides/mfa.md#rate-limiting) to limit guessing.
+
 ---
 
 ## Upgrading to 6.x

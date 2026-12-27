@@ -47,6 +47,7 @@ DEFAULTS = {
     'MFA_TOTP_DEACTIVATE_SERIALIZER': 'dj_rest_auth.mfa.serializers.TOTPDeactivateSerializer',
     'MFA_STATUS_SERIALIZER': 'dj_rest_auth.mfa.serializers.MFAStatusSerializer',
     'MFA_RECOVERY_CODES_SERIALIZER': 'dj_rest_auth.mfa.serializers.RecoveryCodesSerializer',
+    'MFA_RECOVERY_CODES_REQUEST_SERIALIZER': 'dj_rest_auth.mfa.serializers.RecoveryCodesRequestSerializer',
     'MFA_EPHEMERAL_TOKEN_TIMEOUT': 300,
     'MFA_TOTP_DIGITS': 6,
     'MFA_TOTP_PERIOD': 30,
@@ -81,6 +82,7 @@ IMPORT_STRINGS = (
     'MFA_TOTP_DEACTIVATE_SERIALIZER',
     'MFA_STATUS_SERIALIZER',
     'MFA_RECOVERY_CODES_SERIALIZER',
+    'MFA_RECOVERY_CODES_REQUEST_SERIALIZER',
 )
 
 # List of settings that have been removed

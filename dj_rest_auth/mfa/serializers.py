@@ -152,5 +152,17 @@ class MFAStatusSerializer(serializers.Serializer):
     last_used_at = serializers.DateTimeField(read_only=True, allow_null=True)
 
 
+class RecoveryCodesRequestSerializer(serializers.Serializer):
+    code = serializers.CharField(required=True, write_only=True)
+
+    def validate_code(self, code):
+        # Only a TOTP code confirms the request. Recovery codes are not accepted.
+        if not TOTP.validate_code(self.context['request'].user, code):
+            raise serializers.ValidationError(
+                _('Invalid code.'),
+            )
+        return code
+
+
 class RecoveryCodesSerializer(serializers.Serializer):
     codes = serializers.ListField(child=serializers.CharField(), read_only=True)

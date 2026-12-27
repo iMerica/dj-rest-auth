@@ -455,6 +455,38 @@ When `True`, CSRF validation is required for all views (authenticated and unauth
 
 ---
 
+## MFA Settings
+
+These settings only apply when `dj_rest_auth.mfa` is in `INSTALLED_APPS`. See the [MFA Guide](../guides/mfa.md) for the other MFA settings.
+
+### MFA_RECOVERY_CODES_REQUEST_SERIALIZER
+
+Path to the serializer class that validates requests to view or regenerate recovery codes.
+
+| | |
+|---|---|
+| **Default** | `'dj_rest_auth.mfa.serializers.RecoveryCodesRequestSerializer'` |
+| **Type** | String (dotted import path) |
+
+!!! warning "Keep the TOTP check"
+    This serializer checks the TOTP `code`. If you replace it, subclass `RecoveryCodesRequestSerializer` so that the check still runs.
+
+---
+
+### MFA_RECOVERY_CODES_SERIALIZER
+
+Path to the serializer class for the recovery codes response. It does not validate the request.
+
+| | |
+|---|---|
+| **Default** | `'dj_rest_auth.mfa.serializers.RecoveryCodesSerializer'` |
+| **Type** | String (dotted import path) |
+
+!!! warning "Configure a throttle rate"
+    Both recovery code endpoints use the `dj_rest_auth` throttle scope, which has no effect until you configure a rate. See [MFA rate limiting](../guides/mfa.md#rate-limiting).
+
+---
+
 ## Passkey Settings
 
 These settings only apply when `dj_rest_auth.passkeys` is in `INSTALLED_APPS`.
@@ -568,6 +600,10 @@ REST_AUTH = {
     'JWT_AUTH_RETURN_EXPIRATION': False,
     'JWT_AUTH_COOKIE_USE_CSRF': False,
     'JWT_AUTH_COOKIE_ENFORCE_CSRF_ON_UNAUTHENTICATED': False,
+
+    # MFA recovery codes (requires dj_rest_auth.mfa)
+    'MFA_RECOVERY_CODES_SERIALIZER': 'dj_rest_auth.mfa.serializers.RecoveryCodesSerializer',
+    'MFA_RECOVERY_CODES_REQUEST_SERIALIZER': 'dj_rest_auth.mfa.serializers.RecoveryCodesRequestSerializer',
 
     # Passkeys (requires dj_rest_auth.passkeys)
     'PASSKEY_RP_ID': None,

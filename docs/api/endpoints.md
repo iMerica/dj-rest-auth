@@ -514,8 +514,42 @@ GET /dj-rest-auth/mfa/status/
 ### Recovery Codes
 
 ```
-GET  /dj-rest-auth/mfa/recovery-codes/
+POST /dj-rest-auth/mfa/recovery-codes/
 POST /dj-rest-auth/mfa/recovery-codes/regenerate/
+```
+
+The first endpoint lists the unused codes. The second replaces all codes. Both require authentication and a current TOTP code.
+
+**Request Body:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `code` | string | Yes | Current TOTP code. Recovery codes are not accepted. |
+
+**Response:**
+
+```json
+{
+    "codes": ["1a2b-3c4d", "5e6f-7a8b"]
+}
+```
+
+**Errors (400):**
+
+The code is missing, blank, invalid or already used:
+
+```json
+{
+    "code": ["Invalid code."]
+}
+```
+
+MFA is not enabled for the user:
+
+```json
+{
+    "detail": "MFA is not enabled."
+}
 ```
 
 ---

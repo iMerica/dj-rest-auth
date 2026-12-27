@@ -6,6 +6,7 @@ from django.utils.decorators import method_decorator
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.debug import sensitive_post_parameters
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -258,42 +259,90 @@ class MFAStatusView(GenericAPIView):
         return Response(serializer.data)
 
 
-class RecoveryCodesView(GenericAPIView):
-    """View unused recovery codes."""
+class RecoveryCodesBaseView(GenericAPIView):
+    """
+    Return recovery codes after the user confirms with a current TOTP code.
+
+    get_serializer_class() describes the request. The response always uses
+    MFA_RECOVERY_CODES_SERIALIZER.
+    """
     permission_classes = (IsAuthenticated,)
     throttle_scope = 'dj_rest_auth'
+    failure_event = None
 
     def get_serializer_class(self):
-        return api_settings.MFA_RECOVERY_CODES_SERIALIZER
+        return api_settings.MFA_RECOVERY_CODES_REQUEST_SERIALIZER
 
-    def post(self, request, *args, **kwargs):
-        codes = RecoveryCodes.get_unused_codes(request.user)
-        serializer_class = self.get_serializer_class()
-        serializer = serializer_class(instance={'codes': codes})
-        return Response(serializer.data)
+    def get_codes(self):
+        raise NotImplementedError
 
-
-class RecoveryCodesRegenerateView(GenericAPIView):
-    """Regenerate recovery codes. Invalidates all previous codes."""
-    permission_classes = (IsAuthenticated,)
-    throttle_scope = 'dj_rest_auth'
-
-    def get_serializer_class(self):
-        return api_settings.MFA_RECOVERY_CODES_SERIALIZER
+    def log_failure(self, reason):
+        log_mfa_event(
+            self.failure_event,
+            user=self.request.user,
+            request=self.request,
+            level=logging.WARNING,
+            reason=reason,
+        )
 
     def post(self, request, *args, **kwargs):
         if not is_mfa_enabled(request.user):
+            self.log_failure('not_enabled')
             return Response(
                 {'detail': _('MFA is not enabled.')},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        codes = RecoveryCodes.activate(request.user)
+
+        # Read the setting directly. A subclass written before this check existed may
+        # return its output serializer from get_serializer_class(), which would skip it.
+        serializer = api_settings.MFA_RECOVERY_CODES_REQUEST_SERIALIZER(
+            data=request.data, context=self.get_serializer_context(),
+        )
+        if not serializer.is_valid():
+            self.log_failure('invalid_totp_code')
+            raise ValidationError(serializer.errors)
+
+        codes = self.get_codes()
+        output = api_settings.MFA_RECOVERY_CODES_SERIALIZER(instance={'codes': codes})
+        return Response(output.data)
+
+
+@method_decorator(
+    sensitive_post_parameters('code'),
+    name='dispatch',
+)
+class RecoveryCodesView(RecoveryCodesBaseView):
+    """View unused recovery codes. Requires a valid TOTP code to confirm."""
+    failure_event = 'recovery_codes_view_failed'
+
+    def get_codes(self):
+        codes = RecoveryCodes.get_unused_codes(self.request.user)
         log_mfa_event(
-            'recovery_codes_regenerated',
-            user=request.user,
-            request=request,
+            'recovery_codes_viewed',
+            user=self.request.user,
+            request=self.request,
             recovery_codes_count=len(codes),
         )
-        serializer_class = self.get_serializer_class()
-        serializer = serializer_class(instance={'codes': codes})
-        return Response(serializer.data)
+        return codes
+
+
+@method_decorator(
+    sensitive_post_parameters('code'),
+    name='dispatch',
+)
+class RecoveryCodesRegenerateView(RecoveryCodesBaseView):
+    """
+    Regenerate recovery codes. Invalidates all previous codes.
+    Requires a valid TOTP code to confirm.
+    """
+    failure_event = 'recovery_codes_regeneration_failed'
+
+    def get_codes(self):
+        codes = RecoveryCodes.activate(self.request.user)
+        log_mfa_event(
+            'recovery_codes_regenerated',
+            user=self.request.user,
+            request=self.request,
+            recovery_codes_count=len(codes),
+        )
+        return codes
