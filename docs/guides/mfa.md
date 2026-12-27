@@ -147,6 +147,20 @@ Errors (400):
 
 A TOTP code cannot be used twice in a row. To view the codes and then regenerate them, the user must wait for the authenticator app to show a new code. The same applies right after logging in with a TOTP code.
 
+### Lost authenticator
+
+A user without their authenticator can log in with their remaining recovery codes, but cannot view or regenerate codes, or deactivate TOTP. An administrator must reset MFA for them after verifying their identity:
+
+```python
+from dj_rest_auth.mfa.recovery_codes import RecoveryCodes
+from dj_rest_auth.mfa.totp import TOTP
+
+TOTP.deactivate(user)
+RecoveryCodes.deactivate(user)
+```
+
+The user can then log in with their password and activate MFA again.
+
 ## Security behavior
 
 - `ephemeral_token` expires after `MFA_EPHEMERAL_TOKEN_TIMEOUT` (default 300s)

@@ -17,6 +17,7 @@ from dj_rest_auth.views import LoginView
 from .audit import log_mfa_event
 from .models import Authenticator
 from .recovery_codes import RecoveryCodes
+from .serializers import RecoveryCodesRequestSerializer
 from .totp import TOTP, build_totp_uri, generate_totp_secret
 from .utils import (create_ephemeral_token, create_totp_activation_token,
                     is_mfa_enabled)
@@ -263,8 +264,9 @@ class RecoveryCodesBaseView(GenericAPIView):
     """
     Return recovery codes after the user confirms with a current TOTP code.
 
-    get_serializer_class() describes the request. The response always uses
-    MFA_RECOVERY_CODES_SERIALIZER.
+    get_serializer_class() describes the request. An override only takes effect if
+    it returns a subclass of RecoveryCodesRequestSerializer. The response always
+    uses MFA_RECOVERY_CODES_SERIALIZER.
     """
     permission_classes = (IsAuthenticated,)
     throttle_scope = 'dj_rest_auth'
@@ -293,9 +295,12 @@ class RecoveryCodesBaseView(GenericAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Read the setting directly. A subclass written before this check existed may
-        # return its output serializer from get_serializer_class(), which would skip it.
-        serializer = api_settings.MFA_RECOVERY_CODES_REQUEST_SERIALIZER(
+        # A subclass written before this check existed may return its output serializer
+        # from get_serializer_class(). Use the setting then, so the check still runs.
+        serializer_class = self.get_serializer_class()
+        if not issubclass(serializer_class, RecoveryCodesRequestSerializer):
+            serializer_class = api_settings.MFA_RECOVERY_CODES_REQUEST_SERIALIZER
+        serializer = serializer_class(
             data=request.data, context=self.get_serializer_context(),
         )
         if not serializer.is_valid():

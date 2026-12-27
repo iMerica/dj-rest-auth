@@ -17,6 +17,7 @@ from rest_framework_simplejwt.tokens import AccessToken
 
 from dj_rest_auth.mfa.models import Authenticator
 from dj_rest_auth.mfa.recovery_codes import RecoveryCodes
+from dj_rest_auth.mfa.serializers import RecoveryCodesRequestSerializer
 from dj_rest_auth.mfa.totp import (TOTP, generate_totp_secret,
                                    validate_totp_code)
 from dj_rest_auth.mfa.utils import (create_ephemeral_token,
@@ -961,6 +962,25 @@ class RecoveryCodesConfirmationTestsMixin(TestsMixin):
         response = CustomView.as_view()(request)
         self.assertEqual(response.status_code, 400)
         self.assertIn('code', response.data)
+        self.assertEqual(self._stored_data(), before)
+
+    def test_view_subclass_with_stricter_request_serializer(self):
+        """Extra checks in a subclass's own request serializer must run."""
+        class StrictSerializer(RecoveryCodesRequestSerializer):
+            password = serializers.CharField()
+
+        class CustomView(resolve(self.url).func.view_class):
+            def get_serializer_class(self):
+                return StrictSerializer
+
+        before = self._stored_data()
+        request = APIRequestFactory().post(
+            self.url, {'code': self.clock.next_code(self.secret)}, format='json',
+        )
+        force_authenticate(request, user=self.user)
+        response = CustomView.as_view()(request)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(set(response.data), {'password'})
         self.assertEqual(self._stored_data(), before)
 
     def test_request_serializer_describes_input(self):

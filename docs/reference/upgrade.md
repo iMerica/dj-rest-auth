@@ -36,10 +36,11 @@ This change affects releases after 7.3.1, and only projects that use `dj_rest_au
 
 - Clients that send an empty body now get a 400 response. Prompt the user for a current code from their authenticator app before calling either endpoint.
 - Recovery codes are not accepted as `code`.
+- Users who have lost their authenticator can no longer regenerate their recovery codes. See [Lost authenticator](../guides/mfa.md#lost-authenticator).
 - Each request needs a fresh code. A code that was just used to log in or to view the codes is rejected.
 - `POST /mfa/recovery-codes/` now returns 400 with `MFA is not enabled.` when the user has not enabled MFA. It used to return an empty list.
 - The successful response has not changed. An existing `MFA_RECOVERY_CODES_SERIALIZER` override keeps working and does not affect the check.
-- If you subclass either view, `get_serializer_class()` now describes the request. Use `MFA_RECOVERY_CODES_SERIALIZER` to customize the response.
+- If you subclass either view, `get_serializer_class()` now describes the request, and an override must return a subclass of `RecoveryCodesRequestSerializer` to take effect. Use `MFA_RECOVERY_CODES_SERIALIZER` to customize the response.
 - Configure a [throttle rate](../guides/mfa.md#rate-limiting) to limit guessing.
 
 ---
