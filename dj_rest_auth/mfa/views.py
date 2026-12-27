@@ -152,7 +152,7 @@ class TOTPActivateView(GenericAPIView):
         serializer.is_valid(raise_exception=True)
 
         secret = serializer.validated_data['secret']
-        TOTP.activate(request.user, secret)
+        TOTP.activate(request.user, secret, code=serializer.validated_data.get('code'))
         codes = RecoveryCodes.activate(request.user)
         log_mfa_event(
             'activated',

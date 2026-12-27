@@ -8,6 +8,8 @@ from unittest.mock import patch
 import pyotp
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.signing import Signer
+from django.db.models import QuerySet
 from django.test import (SimpleTestCase, TestCase, modify_settings,
                          override_settings)
 from django.urls import clear_url_caches, resolve
@@ -39,7 +41,7 @@ User = get_user_model()
 
 
 class TOTPClock:
-    """Replaces the clock pyotp reads, so each test controls which codes are current."""
+    """Replaces the clock used for TOTP codes, so each test controls which are current."""
 
     def __init__(self, test_case, timestamp=1800000000):
         self.timestamp = timestamp
@@ -50,9 +52,17 @@ class TOTPClock:
             def now(cls, tz=None):
                 return cls.fromtimestamp(clock.timestamp, tz)
 
-        patcher = patch('pyotp.totp.datetime', SimpleNamespace(datetime=ClockDatetime))
-        patcher.start()
-        test_case.addCleanup(patcher.stop)
+        def now():
+            tz = datetime.timezone.utc if settings.USE_TZ else None
+            return datetime.datetime.fromtimestamp(clock.timestamp, tz)
+
+        for target, replacement in (
+            ('pyotp.totp.datetime', SimpleNamespace(datetime=ClockDatetime)),
+            ('dj_rest_auth.mfa.totp.timezone', SimpleNamespace(now=now)),
+        ):
+            patcher = patch(target, replacement)
+            patcher.start()
+            test_case.addCleanup(patcher.stop)
 
     def next_code(self, secret):
         """Move to the next TOTP period and return its code."""
@@ -177,6 +187,83 @@ class MFAUnitTests(TestCase):
         code = pyotp.TOTP(secret).now()
         self.assertTrue(TOTP.validate_code(self.user, code))
         self.assertFalse(TOTP.validate_code(self.user, code))
+
+    def test_totp_rejects_older_code_after_newer_one(self):
+        clock = TOTPClock(self)
+        secret = generate_totp_secret()
+        TOTP.activate(self.user, secret)
+        older = clock.next_code(secret)
+        self.assertTrue(TOTP.validate_code(self.user, older))
+        self.assertTrue(TOTP.validate_code(self.user, clock.next_code(secret)))
+        # The older code is still inside the accepted window.
+        self.assertTrue(validate_totp_code(secret, older))
+        self.assertFalse(TOTP.validate_code(self.user, older))
+
+    def test_totp_rejects_replay_in_full_width_digits(self):
+        clock = TOTPClock(self)
+        secret = generate_totp_secret()
+        TOTP.activate(self.user, secret)
+        code = clock.next_code(secret)
+        full_width = ''.join(chr(ord(digit) + 0xFEE0) for digit in code)
+        self.assertTrue(TOTP.validate_code(self.user, code))
+        self.assertFalse(TOTP.validate_code(self.user, full_width))
+        # Full-width input still works the first time.
+        code = clock.next_code(secret)
+        full_width = ''.join(chr(ord(digit) + 0xFEE0) for digit in code)
+        self.assertTrue(TOTP.validate_code(self.user, full_width))
+        self.assertFalse(TOTP.validate_code(self.user, code))
+
+    def test_totp_rejects_replay_recorded_before_upgrade(self):
+        """Rows written by older versions only have `last_code`."""
+        clock = TOTPClock(self)
+        secret = generate_totp_secret()
+        auth = TOTP.activate(self.user, secret)
+        code = clock.next_code(secret)
+        auth.data['last_code'] = code
+        auth.save()
+        self.assertFalse(TOTP.validate_code(self.user, code))
+        self.assertTrue(TOTP.validate_code(self.user, clock.next_code(secret)))
+
+    def test_totp_works_after_period_setting_changes(self):
+        """A longer period must not make new codes look older than the last one."""
+        clock = TOTPClock(self)
+        secret = generate_totp_secret()
+        TOTP.activate(self.user, secret)
+        self.assertTrue(TOTP.validate_code(self.user, clock.next_code(secret)))
+        clock.timestamp += 120
+        with override_api_settings(MFA_TOTP_PERIOD=60):
+            code = pyotp.TOTP(secret, interval=60).now()
+            self.assertTrue(TOTP.validate_code(self.user, code))
+
+    def test_totp_validate_code_locks_row(self):
+        """
+        The replay check must read the row under a lock.
+
+        SQLite ignores row locks, so check that one is requested.
+        """
+        secret = generate_totp_secret()
+        TOTP.activate(self.user, secret)
+        with patch.object(
+            QuerySet, 'select_for_update', autospec=True, side_effect=lambda queryset, **kwargs: queryset,
+        ) as lock_mock:
+            self.assertTrue(TOTP.validate_code(self.user, pyotp.TOTP(secret).now()))
+        lock_mock.assert_called_once()
+
+    def test_totp_unreadable_secret(self):
+        """A secret signed with a lost SECRET_KEY is logged and matches no code."""
+        secret = generate_totp_secret()
+        with override_settings(SECRET_KEY='retired-key'):
+            signed = Signer(salt='dj-rest-auth-mfa-totp-secret').sign(secret)
+        auth = TOTP.activate(self.user, secret)
+        auth.data['secret'] = signed
+        auth.save()
+        with patch('dj_rest_auth.mfa.audit.logger.log') as log_mock:
+            self.assertIsNone(TOTP.get_secret(self.user))
+            self.assertFalse(TOTP.validate_code(self.user, pyotp.TOTP(secret).now()))
+        level, _, event = log_mock.call_args.args
+        self.assertEqual((level, event), (logging.ERROR, 'totp_secret_unreadable'))
+        self.assertNotIn(secret, str(log_mock.call_args_list))
+        self.assertTrue(is_mfa_enabled(self.user))
 
     def test_is_mfa_enabled(self):
         self.assertFalse(is_mfa_enabled(self.user))
@@ -472,6 +559,44 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         self.assertTrue(is_mfa_enabled(self.user))
         log_mock.assert_called_once()
         self.assertEqual(log_mock.call_args.args[2], 'activated')
+
+    def test_activation_code_cannot_be_reused(self):
+        """The code that confirms activation counts as used."""
+        self._login_get_token()
+        response = self.get(self.totp_activate_url, status_code=200)
+        secret = response.json['secret']
+        code = pyotp.TOTP(secret).now()
+        response = self.post(
+            self.totp_activate_url,
+            data={'activation_token': response.json['activation_token'], 'code': code},
+            status_code=200,
+        )
+        codes = response.json['recovery_codes']
+        response = self.post(
+            self.recovery_codes_regenerate_url, data={'code': code}, status_code=400,
+        )
+        self.assertEqual(response.json, {'code': ['Invalid code.']})
+        self.assertEqual(RecoveryCodes.get_unused_codes(self.user), codes)
+        self.post(
+            self.recovery_codes_url, data={'code': self.clock.next_code(secret)}, status_code=200,
+        )
+
+    def test_recovery_code_login_with_unreadable_secret(self):
+        """An unreadable TOTP secret must not stop a recovery code login."""
+        TOTP.activate(self.user, generate_totp_secret())
+        Authenticator.objects.filter(
+            user=self.user, type=Authenticator.Type.TOTP,
+        ).update(data={'secret': 'value:bad-signature'})
+        codes = RecoveryCodes.activate(self.user)
+        response = self.post(
+            self.login_url, data={'username': self.USERNAME, 'password': self.PASS}, status_code=200,
+        )
+        response = self.post(
+            self.mfa_verify_url,
+            data={'ephemeral_token': response.json['ephemeral_token'], 'code': codes[0]},
+            status_code=200,
+        )
+        self.assertIn('key', response.json)
 
     def test_totp_activate_post_with_invalid_activation_token(self):
         """POST TOTP activate should reject invalid activation tokens."""
@@ -865,6 +990,21 @@ class RecoveryCodesConfirmationTestsMixin(TestsMixin):
         code = self.clock.next_code(self.secret)
         self.assertTrue(TOTP.validate_code(self.user, code))
         self._assert_rejected({'code': code}, 'Invalid code.')
+
+    def test_unreadable_totp_secret(self):
+        """Return a 400, not a server error, when the TOTP secret cannot be read."""
+        Authenticator.objects.filter(
+            user=self.user, type=Authenticator.Type.TOTP,
+        ).update(data={'secret': 'value:bad-signature'})
+        before = self._stored_data()
+        response, log_calls = self._submit({'code': '123456'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json, {'code': ['Invalid code.']})
+        self.assertEqual(self._stored_data(), before)
+        self.assertEqual(
+            [call.args[2] for call in log_calls],
+            ['totp_secret_unreadable', self.FAILURE_EVENT],
+        )
 
     def test_code_cannot_be_reused_after_success(self):
         code = self.clock.next_code(self.secret)
