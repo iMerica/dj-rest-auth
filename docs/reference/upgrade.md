@@ -24,7 +24,7 @@ This guide helps you upgrade between major versions of dj-rest-auth.
 
 ### Recovery codes require a TOTP code
 
-This change affects releases after 7.3.1, and only projects that use `dj_rest_auth.mfa`.
+This change was made in 7.3.2 and affects only projects that use `dj_rest_auth.mfa`.
 
 `POST /mfa/recovery-codes/` and `POST /mfa/recovery-codes/regenerate/` now require a current TOTP code:
 

@@ -6,6 +6,14 @@ For the full release history, see [GitHub Releases](https://github.com/iMerica/d
 
 ## Version 7.x
 
+### 7.3.2
+
+- Security fix for MFA recovery codes. Viewing or regenerating recovery codes now requires a current TOTP code. If you use `dj_rest_auth.mfa`, upgrade to this version. Installations without MFA are unaffected.
+- **Client change required:** clients must send `code` to both recovery code endpoints. Requests without it get a 400. See the [upgrade guide](upgrade.md#recovery-codes-require-a-totp-code).
+- Each TOTP code is now accepted only once. A user who logs in right after activating MFA must wait for the next code.
+- Added the `MFA_RECOVERY_CODES_REQUEST_SERIALIZER` setting.
+- An unreadable TOTP secret, for example after `SECRET_KEY` changes, no longer causes a server error.
+
 ### 7.3.1
 
 - Security fix for MFA enforcement at login. If you use `dj_rest_auth.mfa`, upgrade to this version. Installations without MFA are unaffected.
