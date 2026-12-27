@@ -1,8 +1,9 @@
 import hashlib
 import hmac
 import os
+import unicodedata
 
-from django.db import transaction
+from django.db import router, transaction
 from django.utils import timezone
 
 from dj_rest_auth.app_settings import api_settings
@@ -53,7 +54,7 @@ class RecoveryCodes:
 
     @staticmethod
     def validate_code(user, code):
-        with transaction.atomic():
+        with transaction.atomic(using=router.db_for_write(Authenticator)):
             try:
                 auth = Authenticator.objects.select_for_update().get(
                     user=user, type=Authenticator.Type.RECOVERY_CODES,
@@ -65,10 +66,10 @@ class RecoveryCodes:
             used_mask = auth.data.get('used_mask', 0)
             count = api_settings.MFA_RECOVERY_CODE_COUNT
             all_codes = RecoveryCodes._generate_codes(seed, count)
-            normalized = code.strip().lower()
+            normalized = unicodedata.normalize('NFKC', code).strip().lower().encode()
 
             for i, c in enumerate(all_codes):
-                if hmac.compare_digest(c, normalized) and not (used_mask & (1 << i)):
+                if hmac.compare_digest(c.encode(), normalized) and not (used_mask & (1 << i)):
                     used_mask |= (1 << i)
                     auth.data['used_mask'] = used_mask
                     auth.last_used_at = timezone.now()

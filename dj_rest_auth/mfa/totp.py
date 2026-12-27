@@ -3,7 +3,7 @@ import unicodedata
 
 import pyotp
 from django.core.signing import BadSignature, Signer
-from django.db import transaction
+from django.db import router, transaction
 from django.utils import timezone
 
 from dj_rest_auth.app_settings import api_settings
@@ -83,21 +83,14 @@ class TOTP:
     @staticmethod
     def _read_secret(auth):
         signed = auth.data.get('secret')
-        if not signed:
-            return None
-        try:
-            return _signer.unsign(signed)
-        except BadSignature:
-            # For example, SECRET_KEY changed and the old key is not in SECRET_KEY_FALLBACKS.
-            log_mfa_event('totp_secret_unreadable', user=auth.user, level=logging.ERROR)
-            return None
+        return _signer.unsign(signed) if signed else None
 
     @staticmethod
     def validate_code(user, code):
         """Check a code and mark it as used. Each code is accepted only once."""
         normalized = unicodedata.normalize('NFKC', str(code)).strip()
         # Lock the row, so that simultaneous requests cannot both use the same code.
-        with transaction.atomic():
+        with transaction.atomic(using=router.db_for_write(Authenticator)):
             try:
                 auth = Authenticator.objects.select_for_update().get(
                     user=user, type=Authenticator.Type.TOTP,
@@ -105,7 +98,12 @@ class TOTP:
             except Authenticator.DoesNotExist:
                 return False
 
-            secret = TOTP._read_secret(auth)
+            try:
+                secret = TOTP._read_secret(auth)
+            except BadSignature:
+                # For example, SECRET_KEY changed and the old key is not in SECRET_KEY_FALLBACKS.
+                log_mfa_event('totp_secret_unreadable', user=user, level=logging.ERROR)
+                return False
             if not secret:
                 return False
             code_time = _get_code_time(secret, normalized)

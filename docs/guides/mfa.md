@@ -165,7 +165,8 @@ The user can then log in with their password and activate MFA again.
 
 - `ephemeral_token` expires after `MFA_EPHEMERAL_TOKEN_TIMEOUT` (default 300s)
 - activation requires a signed, user-bound `activation_token`
-- recovery code and TOTP code usage is atomic and one-time, including the code that confirms activation
+- recovery code and TOTP code usage is atomic and one-time
+- the code that confirms activation counts as used
 - if a stored TOTP secret cannot be read, for example because `SECRET_KEY` changed and the old key is not in `SECRET_KEY_FALLBACKS`, TOTP codes are rejected and a `totp_secret_unreadable` error is logged. Recovery codes still work at login
 - viewing or regenerating recovery codes requires a current TOTP code, so a stolen session or token is not enough
 - sensitive MFA events are logged via `dj_rest_auth.mfa` logger

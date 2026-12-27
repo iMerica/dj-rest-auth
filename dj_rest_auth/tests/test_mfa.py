@@ -8,7 +8,8 @@ from unittest.mock import patch
 import pyotp
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.signing import Signer
+from django.core.signing import BadSignature, Signer
+from django.db import transaction
 from django.db.models import QuerySet
 from django.test import (SimpleTestCase, TestCase, modify_settings,
                          override_settings)
@@ -19,7 +20,8 @@ from rest_framework_simplejwt.tokens import AccessToken
 
 from dj_rest_auth.mfa.models import Authenticator
 from dj_rest_auth.mfa.recovery_codes import RecoveryCodes
-from dj_rest_auth.mfa.serializers import RecoveryCodesRequestSerializer
+from dj_rest_auth.mfa.serializers import (RecoveryCodesRequestSerializer,
+                                          TOTPActivateConfirmSerializer)
 from dj_rest_auth.mfa.totp import (TOTP, generate_totp_secret,
                                    validate_totp_code)
 from dj_rest_auth.mfa.utils import (create_ephemeral_token,
@@ -79,6 +81,13 @@ class TOTPClock:
             code for code in (f'{n:06d}' for n in range(10))
             if not validate_totp_code(secret, code)
         )
+
+
+class SecretOnlyConfirmSerializer(TOTPActivateConfirmSerializer):
+    """A project's activation serializer that returns only the secret."""
+
+    def validate(self, attrs):
+        return {'secret': super().validate(attrs)['secret']}
 
 
 class CodesOnlySerializer(serializers.Serializer):
@@ -249,8 +258,33 @@ class MFAUnitTests(TestCase):
             self.assertTrue(TOTP.validate_code(self.user, pyotp.TOTP(secret).now()))
         lock_mock.assert_called_once()
 
+    def test_code_checks_lock_on_routed_database(self):
+        """The transaction must be on the database that holds the locked row."""
+        secret = generate_totp_secret()
+        TOTP.activate(self.user, secret)
+        codes = RecoveryCodes.activate(self.user)
+        for validate, code in (
+            (TOTP.validate_code, pyotp.TOTP(secret).now()),
+            (RecoveryCodes.validate_code, codes[0]),
+        ):
+            with self.subTest(validate=validate), patch(
+                'django.db.router.db_for_write', return_value='default',
+            ), patch('django.db.transaction.atomic', wraps=transaction.atomic) as atomic_mock:
+                self.assertTrue(validate(self.user, code))
+                self.assertEqual(atomic_mock.call_args_list[0].kwargs, {'using': 'default'})
+
+    def test_recovery_code_check_accepts_non_ascii_input(self):
+        codes = RecoveryCodes.activate(self.user)
+        self.assertFalse(RecoveryCodes.validate_code(self.user, '\uff11\uff12\uff13\uff14\uff15\uff16'))
+        self.assertFalse(RecoveryCodes.validate_code(self.user, '\u00e9'))
+        self.assertTrue(RecoveryCodes.validate_code(self.user, codes[0].upper()))
+
     def test_totp_unreadable_secret(self):
-        """A secret signed with a lost SECRET_KEY is logged and matches no code."""
+        """
+        A secret signed with a lost SECRET_KEY is logged and matches no code.
+
+        get_secret() still raises, so callers cannot mistake it for MFA being off.
+        """
         secret = generate_totp_secret()
         with override_settings(SECRET_KEY='retired-key'):
             signed = Signer(salt='dj-rest-auth-mfa-totp-secret').sign(secret)
@@ -258,7 +292,8 @@ class MFAUnitTests(TestCase):
         auth.data['secret'] = signed
         auth.save()
         with patch('dj_rest_auth.mfa.audit.logger.log') as log_mock:
-            self.assertIsNone(TOTP.get_secret(self.user))
+            with self.assertRaises(BadSignature):
+                TOTP.get_secret(self.user)
             self.assertFalse(TOTP.validate_code(self.user, pyotp.TOTP(secret).now()))
         level, _, event = log_mock.call_args.args
         self.assertEqual((level, event), (logging.ERROR, 'totp_secret_unreadable'))
@@ -580,6 +615,35 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         self.post(
             self.recovery_codes_url, data={'code': self.clock.next_code(secret)}, status_code=200,
         )
+
+    def test_activation_code_is_recorded_with_custom_serializer(self):
+        """A serializer that returns only the secret must not leave the code reusable."""
+        self._login_get_token()
+        response = self.get(self.totp_activate_url, status_code=200)
+        secret = response.json['secret']
+        code = pyotp.TOTP(secret).now()
+        with override_api_settings(
+            MFA_TOTP_ACTIVATE_CONFIRM_SERIALIZER=f'{__name__}.SecretOnlyConfirmSerializer',
+        ):
+            self.post(
+                self.totp_activate_url,
+                data={'activation_token': response.json['activation_token'], 'code': code},
+                status_code=200,
+            )
+        self.assertFalse(TOTP.validate_code(self.user, code))
+
+    def test_full_width_replay_at_login_is_rejected(self):
+        secret = generate_totp_secret()
+        TOTP.activate(self.user, secret)
+        RecoveryCodes.activate(self.user)
+        self._mfa_login_get_token(secret)
+        full_width = ''.join(chr(ord(digit) + 0xFEE0) for digit in pyotp.TOTP(secret).now())
+        response = self.post(
+            self.mfa_verify_url,
+            data={'ephemeral_token': create_ephemeral_token(self.user), 'code': full_width},
+            status_code=400,
+        )
+        self.assertEqual(response.json, {'code': ['Invalid code.']})
 
     def test_recovery_code_login_with_unreadable_secret(self):
         """An unreadable TOTP secret must not stop a recovery code login."""
