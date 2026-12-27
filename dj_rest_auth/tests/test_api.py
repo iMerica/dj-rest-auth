@@ -790,6 +790,24 @@ class APIBasicTests(TestsMixin, TestCase):
         resp = self.get('/protected-view/')
         self.assertEqual(resp.status_code, 200)
 
+    @override_api_settings(USE_JWT=True)
+    @override_api_settings(SESSION_LOGIN=False)
+    def test_jwt_login_respects_update_last_login(self):
+        user = get_user_model().objects.create_user(self.USERNAME, '', self.PASS)
+        payload = {
+            'username': self.USERNAME,
+            'password': self.PASS,
+        }
+
+        self.post(self.login_url, data=payload, status_code=200)
+        user.refresh_from_db()
+        self.assertIsNone(user.last_login)
+
+        with override_settings(SIMPLE_JWT={'UPDATE_LAST_LOGIN': True}):
+            self.post(self.login_url, data=payload, status_code=200)
+        user.refresh_from_db()
+        self.assertIsNotNone(user.last_login)
+
     @modify_settings(INSTALLED_APPS={'remove': ['rest_framework_simplejwt.token_blacklist']})
     @override_api_settings(USE_JWT=True)
     def test_blacklisting_not_installed(self):

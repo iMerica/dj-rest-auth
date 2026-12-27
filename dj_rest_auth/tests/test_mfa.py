@@ -416,6 +416,30 @@ class MFALoginFlowTests(TestsMixin, TestCase):
         self.assertNotIn('key', response.json)
 
     @override_api_settings(USE_JWT=True)
+    @override_api_settings(SESSION_LOGIN=False)
+    @override_settings(SIMPLE_JWT={'UPDATE_LAST_LOGIN': True})
+    def test_mfa_verify_jwt_updates_last_login(self):
+        """Only the completed MFA login should update last_login."""
+        secret = generate_totp_secret()
+        TOTP.activate(self.user, secret)
+
+        payload = {'username': self.USERNAME, 'password': self.PASS}
+        response = self.post(self.login_url, data=payload, status_code=200)
+        self.user.refresh_from_db()
+        self.assertIsNone(self.user.last_login)
+
+        self.post(
+            self.mfa_verify_url,
+            data={
+                'ephemeral_token': response.json['ephemeral_token'],
+                'code': pyotp.TOTP(secret).now(),
+            },
+            status_code=200,
+        )
+        self.user.refresh_from_db()
+        self.assertIsNotNone(self.user.last_login)
+
+    @override_api_settings(USE_JWT=True)
     @override_api_settings(JWT_AUTH_COOKIE='jwt-auth')
     @override_api_settings(JWT_AUTH_REFRESH_COOKIE='jwt-auth-refresh')
     def test_mfa_verify_with_totp_jwt_sets_cookies(self):
