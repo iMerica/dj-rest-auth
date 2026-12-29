@@ -345,6 +345,24 @@ class APIBasicTests(TestsMixin, TestCase):
         self.post(self.password_change_url, data=new_password_payload, status_code=400)
 
     @override_api_settings(OLD_PASSWORD_FIELD_ENABLED=True)
+    def test_password_change_with_long_passwords(self):
+        old_password = 'old' * 50
+        new_password = 'new' * 50
+        user = get_user_model().objects.create_user(self.USERNAME, '', old_password)
+        login_payload = {'username': self.USERNAME, 'password': old_password}
+        self.post(self.login_url, data=login_payload, status_code=200)
+        self.token = self.response.json['key']
+
+        new_password_payload = {
+            'old_password': old_password,
+            'new_password1': new_password,
+            'new_password2': new_password,
+        }
+        self.post(self.password_change_url, data=new_password_payload, status_code=200)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(new_password))
+
+    @override_api_settings(OLD_PASSWORD_FIELD_ENABLED=True)
     def test_password_change_with_old_password(self):
         login_payload = {
             'username': self.USERNAME,
@@ -479,6 +497,20 @@ class APIBasicTests(TestsMixin, TestCase):
             'token': url_kwargs['token']
         }
         self.post(reverse('rest_password_reset_confirm'), data=data, status_code=400)
+
+    def test_password_reset_with_long_password(self):
+        user = get_user_model().objects.create_user(self.USERNAME, self.EMAIL, self.PASS)
+        url_kwargs = self._generate_uid_and_token(user)
+        new_password = 'new' * 50
+        data = {
+            'new_password1': new_password,
+            'new_password2': new_password,
+            'uid': force_str(url_kwargs['uid']),
+            'token': url_kwargs['token']
+        }
+        self.post(reverse('rest_password_reset_confirm'), data=data, status_code=200)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(new_password))
 
     def test_user_details(self):
         user = get_user_model().objects.create_user(self.USERNAME, self.EMAIL, self.PASS)
