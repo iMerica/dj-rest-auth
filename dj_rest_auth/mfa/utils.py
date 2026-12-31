@@ -23,7 +23,9 @@ def verify_ephemeral_token(token, max_age=None):
 
 
 def create_totp_activation_token(user, secret):
-    payload = {'uid': user.pk, 'secret': secret}
+    # str() so non-JSON-serializable pks (e.g. UUID) work, as in
+    # create_ephemeral_token above.
+    payload = {'uid': str(user.pk), 'secret': secret}
     return signing.dumps(payload, salt='dj-rest-auth-mfa-activation')
 
 

@@ -99,7 +99,7 @@ class TOTPActivateConfirmSerializer(serializers.Serializer):
                 {'activation_token': _('Invalid or expired activation token.')},
             )
 
-        if payload.get('uid') != request.user.pk:
+        if str(payload.get('uid')) != str(request.user.pk):
             log_mfa_event(
                 'activation_failed',
                 user=request.user,
