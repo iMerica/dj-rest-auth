@@ -2,6 +2,7 @@ import datetime
 import importlib
 import logging
 import sys
+import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -178,8 +179,23 @@ class MFAUnitTests(TestCase):
         secret = generate_totp_secret()
         token = create_totp_activation_token(self.user, secret)
         payload = verify_totp_activation_token(token)
-        self.assertEqual(payload['uid'], self.user.pk)
+        self.assertEqual(payload['uid'], str(self.user.pk))
         self.assertEqual(payload['secret'], secret)
+
+    def test_totp_activation_token_with_uuid_pk(self):
+        # Custom user models often use a UUID primary key, which is not
+        # JSON serializable and must not break activation token creation.
+        user = SimpleNamespace(pk=uuid.uuid4())
+        secret = generate_totp_secret()
+        token = create_totp_activation_token(user, secret)
+        payload = verify_totp_activation_token(token)
+        self.assertEqual(payload['uid'], str(user.pk))
+
+        serializer = TOTPActivateConfirmSerializer(
+            data={'activation_token': token, 'code': pyotp.TOTP(secret).now()},
+            context={'request': SimpleNamespace(user=user)},
+        )
+        self.assertTrue(serializer.is_valid(), serializer.errors)
 
     def test_totp_activate_signs_secret(self):
         secret = generate_totp_secret()
